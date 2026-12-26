@@ -1,65 +1,37 @@
 # Polymarket Trading Research
 
-As part of Entropy Labs, I built a pipeline to record Polymarket activity and replay decisions on London weather markets. One question shaped the work. **What could the bot actually see when it made a decision?**
+I built collectors for a question I ran into while studying London weather markets. If I replayed a decision, could I reconstruct the forecast, the contract and the prices available at the time?
 
-[Run the offline example](#try-a-replay) · [Read the code](replay.py) · [Research notes](#what-i-tested)
+This is a selection of the Python code I used for Entropy Labs. The collection functions and tests are extracted from the project. Imports have been narrowed so the examples run offline.
 
-## How the pieces fit
+## Start with the order book
 
-```mermaid
-flowchart TD
-    A[Polymarket market data] --> B[OGMA collector · AWS Ireland]
-    B --> C[JSONL updates and snapshots]
-    C --> D[Local archive]
-    E[Weather observations] --> D
-    D --> F[Timestamp and coverage checks]
-    F --> G[Replay inputs]
-    G -.-> N[NautilusTrader]
-    W[Weather trading algorithms] -.-> N
-    H[Geopolitical news crawlers] -.-> N
-    S[Synthetic orders] --> N
-    N --> T[Offline execution tests]
-```
+[Order book code](collectors/l2_depth.py) · [Tests](tests/test_l2_depth.py)
 
-Solid lines describe the collection workflow and the separate offline test. Dotted lines show the research design. I haven’t verified the entire chain in a single run.
+A last trade gives me one price. For a replay I also want to know how much was available on either side of the market. The snapshot function computes the midpoint, spread and depth across a chosen number of levels. The tests include an empty book and a limit on the number of levels. A snapshot alone can’t establish whether an order would have filled.
 
-## Try a replay
+## Weather markets
 
-A weather station records a reading at 12:00. The collector receives it at 12:03. A replay at 12:01 should still use the earlier reading.
+| Code | What it handles | Tests |
+| --- | --- | --- |
+| [Market stream](collectors/universe_stream.py) | Extracts the target date and temperature threshold from London contracts and parses book levels. | [Contract examples](tests/test_universe_stream.py) |
+| [Forecasts](collectors/ensemble_forecast.py) | Parses daily ensemble forecasts for a target date and writes JSONL records. | [Missing dates, empty responses and file output](tests/test_ensemble_forecast.py) |
+| [Price history](collectors/london_history.py) | Batches outcome tokens and checks the timestamps and coverage of historical prices. | [Batch limits and incomplete histories](tests/test_london_history.py) |
 
-Run [replay.py](replay.py) with Python 3.10 or newer. It uses the standard library and synthetic records only.
+One distinction matters during a backfill. A market can have no recorded trades at all. A response that contains prices for some expected outcomes but omits others needs a separate check. The history tests cover both cases.
+
+## Run the tests
+
+Use Python 3.11 or newer with pytest installed. Run this command at the repository root.
 
 ```sh
-python3 replay.py
+python -m pytest -q
 ```
 
-| Decision time (UTC) | Latest known temperature | Available quantity at the best ask |
-| --- | --- | --- |
-| 12:01 | 18°C | Unknown |
-| 12:04 | 21°C | 12 contracts |
+The 18 tests use local fixtures and temporary files. They need no account, API key or running collector.
 
-The example checks when records arrived and flags missing order book detail. A quoted price alone can’t establish how many contracts would have filled. Even a recorded quantity doesn’t guarantee a fill.
+## Research context
 
-This is a small demonstration written for this repository. It makes no network calls and doesn’t run NautilusTrader or place orders.
+I ran OGMA on AWS in Ireland and copied the recordings to local storage. The wider research archive held 2.15 TB across 54,493 readable files on 9 December 2026. That inventory included weather recordings and other research files. Coverage and quality varied.
 
-## What I tested
-
-I started with a bot that traded London weather markets on Polymarket. I later used paper testing to study how decisions held up in replay.
-
-I ran OGMA on AWS in Ireland and copied its output to local storage. I needed to check whether each file parsed, whether timestamps had gaps and whether a feed was repeating stale observations. Some market snapshots lacked order book detail. I also couldn’t trace the origin of some weather observations.
-
-I tested order handling offline with synthetic events in [NautilusTrader](https://github.com/nautechsystems/nautilus_trader). That exercise let me inspect how the framework handled simulated orders. It didn’t establish strategy performance.
-
-## Archive snapshot
-
-**2.15 TB across 54,493 readable files** on 9 December 2026.
-
-| Selected contents | Approximate size |
-| --- | ---: |
-| Market recordings | 1.7 TiB |
-| Market snapshots | 93 GiB |
-| Weather recordings | 60 GiB |
-
-The total covers the wider research archive, including other files. The inventory measured storage. Coverage and data quality varied.
-
-If I repeated the collection, I’d start by trying to reconstruct one decision with an hour of records. That would have caught missing fields before I accumulated months of files.
+In separate experiments I used [NautilusTrader](https://github.com/nautechsystems/nautilus_trader) to test simulated order handling. The tests here cover the collector code. They don’t exercise the backtester or establish trading performance.
